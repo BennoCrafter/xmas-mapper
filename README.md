@@ -40,3 +40,7 @@ Docker (Linux host such as a Raspberry Pi only; BLE goes through the host's Blue
 docker compose up -d                                                  # http://<host>:8000
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up     # dev, hot reload
 ```
+
+Pushes to `main` build `ghcr.io/bennocrafter/xmas-mapper:latest` (`.github/workflows/image.yml`); the home server
+runs that image with homie (`homie update xmas-mapper`). On a Mac host Docker has no Bluetooth, so there only
+the LED detection works, not light control.
