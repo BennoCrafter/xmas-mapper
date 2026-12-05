@@ -20,7 +20,6 @@ from collections import Counter
 from pathlib import Path
 
 import uvicorn
-from bleak import BleakScanner
 from bleak.exc import BleakError
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -28,7 +27,7 @@ from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from govee_strip import OFF, TOTAL_LEDS, GoveeStrip
+from govee_strip import OFF, TOTAL_LEDS, GoveeStrip, scan
 from led_detector import EXTS, decode_ids, save_frame, track, viewer_frame
 
 SRC = Path(__file__).parent
@@ -214,8 +213,7 @@ async def light_action(request: Request) -> JSONResponse:
     action, body = request.path_params["action"], await request.json() if await request.body() else {}
     try:
         if action == "scan":
-            found = (await BleakScanner.discover(timeout=6, return_adv=True)).values()
-            return JSONResponse([dict(name=ad.local_name, address=d.address, rssi=ad.rssi) for d, ad in found if ad.local_name])
+            return JSONResponse(await scan(timeout=6))
         if action == "disconnect":
             if strip:
                 await strip.disconnect()

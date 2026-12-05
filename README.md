@@ -42,5 +42,6 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up     # dev, hot
 ```
 
 Pushes to `main` build `ghcr.io/bennocrafter/xmas-mapper:latest` (`.github/workflows/image.yml`); the home server
-runs that image with homie (`homie update xmas-mapper`). On a Mac host Docker has no Bluetooth, so there only
-the LED detection works, not light control.
+runs that image with homie (`homie update xmas-mapper`). Docker on a Mac has no Bluetooth, so there
+`src/ble_bridge.py` runs natively (a LaunchAgent, so macOS can grant it Bluetooth) and the container reaches it
+with `XMAS_BLE_BRIDGE=host.docker.internal:8765`.

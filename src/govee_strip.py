@@ -45,6 +45,7 @@ Use as a library:
 
 import argparse
 import asyncio
+import json
 import os
 
 from bleak import BleakClient, BleakScanner
@@ -69,6 +70,9 @@ EFFECTS = {"twinkle": 0x0F, "fade": 0x13, "breathe": 0x14}
 # assumption: an effect at speed 0 should stand still. Change once a real
 # "static" code has been captured.
 STATIC_EFFECT = ("fade", 0)
+
+# host:port of ble_bridge.py, for Docker on a Mac where containers have no Bluetooth
+BRIDGE = os.environ.get("XMAS_BLE_BRIDGE")
 
 
 # ---------- crypto ----------
@@ -251,16 +255,16 @@ class GoveeStrip:
         await self.disconnect()
 
     async def connect(self):
-        if self.address:
-            target = self.address
+        if BRIDGE:
+            self._client = BridgeClient(self.name, self.address)
         else:
-            target = await BleakScanner.find_device_by_filter(
+            target = self.address or await BleakScanner.find_device_by_filter(
                 lambda d, ad: self.name.lower() in (ad.local_name or d.name or "").lower(),
                 timeout=10,
             )
             if not target:
                 raise ConnectionError(f"No Bluetooth device with '{self.name}' in its name. Is the Govee app closed?")
-        self._client = BleakClient(target)
+            self._client = BleakClient(target)
         await self._client.connect()
         await self._client.start_notify(NOTIFY_UUID, self._on_notify)
         await self._handshake()
@@ -277,6 +281,8 @@ class GoveeStrip:
 
     @property
     def max_packet(self) -> int:
+        if BRIDGE:
+            return self._client.max_write
         char = self._client.services.get_characteristic(WRITE_UUID)
         return char.max_write_without_response_size
 
@@ -443,6 +449,62 @@ class GoveeStrip:
                     self._drain()
 
 
+# ---------- Bluetooth via ble_bridge.py ----------
+async def _bridge(msg: dict):
+    host, port = BRIDGE.rsplit(":", 1)
+    reader, writer = await asyncio.open_connection(host, int(port))
+    writer.write(json.dumps(msg).encode() + b"\n")
+    reply = json.loads(await reader.readline() or "{}")
+    if "ok" not in reply:
+        writer.close()
+        raise ConnectionError(f"BLE bridge: {reply.get('error', 'closed the connection')}")
+    return reader, writer, reply["ok"]
+
+
+class BridgeClient:
+    """The parts of BleakClient that GoveeStrip uses, over ble_bridge.py on the host."""
+
+    def __init__(self, name, address=None):
+        self.name, self.address = name, address
+        self._writer = self._task = None
+
+    async def connect(self):
+        self._reader, self._writer, self.max_write = await _bridge({"connect": self.name, "address": self.address})
+
+    @property
+    def is_connected(self) -> bool:
+        return bool(self._writer and not self._writer.is_closing())
+
+    async def start_notify(self, _uuid, callback):
+        self._task = asyncio.create_task(self._read(callback))
+
+    async def _read(self, callback):
+        while line := await self._reader.readline():
+            msg = json.loads(line)
+            if "notify" in msg:
+                callback(None, bytearray.fromhex(msg["notify"]))
+        self._writer.close()  # the bridge lost the light
+
+    async def write_gatt_char(self, _uuid, data, response=False):
+        self._writer.write(json.dumps({"write": bytes(data).hex()}).encode() + b"\n")
+        await self._writer.drain()
+
+    async def disconnect(self):
+        self._writer.close()
+        if self._task:
+            self._task.cancel()
+
+
+async def scan(timeout=8) -> list[dict]:
+    """Nearby BLE devices that have a name: [{name, address, rssi}]."""
+    if BRIDGE:
+        _, writer, found = await _bridge({"scan": timeout})
+        writer.close()
+        return found
+    found = (await BleakScanner.discover(timeout=timeout, return_adv=True)).values()
+    return [dict(name=ad.local_name, address=d.address, rssi=ad.rssi) for d, ad in found if ad.local_name]
+
+
 # ---------- CLI ----------
 HELP = """commands:
   on <leds> [color]    light LEDs, e.g. "on 0-9,100 ff0000" (color: RRGGBB or name, default last color)
@@ -536,9 +598,8 @@ async def main():
     args = ap.parse_args()
 
     if args.scan:
-        for d, ad in (await BleakScanner.discover(timeout=8, return_adv=True)).values():
-            if ad.local_name:
-                print(f"{ad.local_name:30s} {d.address}  rssi={ad.rssi}")
+        for d in await scan():
+            print(f"{d['name']:30s} {d['address']}  rssi={d['rssi']}")
         return
 
     async with GoveeStrip(args.name, args.address, args.verbose) as strip:
